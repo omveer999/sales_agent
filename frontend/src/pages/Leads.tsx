@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { leadsAPI } from '../services/api';
 import {
-  Search, Plus, Upload, Trash2, ExternalLink, ChevronLeft, ChevronRight, Globe, Linkedin,
+  Search, Plus, Upload, Trash2, ExternalLink, ChevronLeft, ChevronRight, Globe, Linkedin, Users,
 } from 'lucide-react';
 
 interface Lead {
