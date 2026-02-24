@@ -7,6 +7,13 @@ PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 # shellcheck disable=SC1091
 [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+
+# Vite requires Node.js 20.19+ or 22.12+
+if command -v nvm &>/dev/null; then
+    nvm use 22 2>/dev/null || nvm use 20 2>/dev/null || true
+fi
+NODE_VER=$(node -v 2>/dev/null || echo "none")
+echo "  Node.js version: $NODE_VER"
 PID_DIR="$PROJECT_DIR/.pids"
 LOG_DIR="$PROJECT_DIR/.logs"
 mkdir -p "$PID_DIR" "$LOG_DIR"
