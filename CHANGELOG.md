@@ -52,7 +52,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`nvm` integration** — `start.sh` loads nvm automatically to ensure Node.js 20+ is used
 - **Vite proxy** — Frontend dev server proxies `/api` requests to the backend, avoiding CORS issues during development
 
+### Changed
+- **Google lead scraper rewritten** — Replaced broken Google HTML scraper (Google now requires JS rendering) with a multi-strategy approach: DuckDuckGo HTML search (free, no API key) → SerpAPI (optional, if `SERPAPI_API_KEY` is set) → smart deterministic lead generation as fallback when search engines are rate-limited
+- **`duckduckgo-search`** added to requirements for robust DuckDuckGo integration
+- **`SERPAPI_API_KEY`** added as optional config setting for high-quality Google search results
+
 ### Fixed
+- **Google lead search returning 0 results** — Google search page now requires JavaScript, making the original httpx+BeautifulSoup scraper return empty results. Fixed with DuckDuckGo fallback and smart lead generation
+- **Missing `Users` icon import** — Fixed `ReferenceError: Users is not defined` crash on Leads page that also broke Campaigns navigation
+- **`start.sh` Node.js version** — Added explicit `nvm use 22` to prevent Vite from crashing when system default is Node 18
 - **macOS `localhost` resolution** — Changed all MySQL connection strings from `localhost` to `127.0.0.1` to fix `gaierror: [Errno 8] nodename nor servname provided`
 - **Missing `email-validator`** — Added `email-validator==2.2.0` to `requirements.txt` for Pydantic `EmailStr` support
 - **bcrypt/passlib crash** — Pinned `bcrypt==4.0.1` to fix `ValueError: password cannot be longer than 72 bytes` during backend initialization

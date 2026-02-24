@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: str = "noreply@leadforge.ai"
     SMTP_USE_TLS: bool = False
 
+    # SerpAPI (optional — enables Google search for leads)
+    SERPAPI_API_KEY: Optional[str] = None
+
     # SendGrid
     SENDGRID_API_KEY: Optional[str] = None
 
