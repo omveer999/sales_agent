@@ -4,15 +4,18 @@ AI Engine — unified LLM abstraction supporting OpenAI and Anthropic Claude.
 Provides:
   - Pitch generation from lead + campaign context
   - Reply classification (interested / maybe / no / question)
+
+Prompts are loaded from the database (prompt_templates table) and fall back
+to hardcoded defaults if the DB is unavailable.
 """
 
 from typing import Optional
 from app.config import settings
 from app.schemas.message import ReplyClassifyResponse
 
-# ---- Prompt templates --------------------------------------------------------
+# ---- Hardcoded fallback prompts (used when DB is unavailable) ----------------
 
-PITCH_SYSTEM_PROMPT = """You are an expert B2B sales development representative.
+_FALLBACK_PITCH_SYSTEM = """You are an expert B2B sales development representative.
 Your job is to write short, personalized cold-outreach emails that:
 - Feel human and conversational (NOT salesy)
 - Reference something specific about the lead or their company
@@ -20,7 +23,7 @@ Your job is to write short, personalized cold-outreach emails that:
 - End with a low-friction CTA (15-min call)
 Keep the email under 150 words. Do NOT include a subject line — only the body."""
 
-PITCH_USER_TEMPLATE = """Write a personalized outreach email for this lead:
+_FALLBACK_PITCH_USER = """Write a personalized outreach email for this lead:
 
 Lead info:
 - Name: {name}
@@ -36,7 +39,7 @@ Campaign context:
 
 Write the email now:"""
 
-CLASSIFY_SYSTEM_PROMPT = """You are an AI sales assistant that classifies email replies.
+_FALLBACK_CLASSIFY_SYSTEM = """You are an AI sales assistant that classifies email replies.
 Classify the reply into EXACTLY one of these categories:
 - interested: The person shows clear interest or wants to learn more
 - maybe: The person is unsure, asks for more info, or is tentative
@@ -45,6 +48,30 @@ Classify the reply into EXACTLY one of these categories:
 
 Respond in this exact JSON format:
 {"classification": "<category>", "confidence": <0.0-1.0>, "suggested_action": "<brief action>"}"""
+
+
+# ---- Load prompts from DB ----------------------------------------------------
+
+
+async def _load_prompt(key: str, fallback: str) -> str:
+    """Load a prompt template from the database. Falls back to hardcoded default."""
+    try:
+        from sqlalchemy import select
+        from app.database import async_session
+        from app.models.prompt_template import PromptTemplate
+
+        async with async_session() as db:
+            result = await db.execute(
+                select(PromptTemplate.content).where(PromptTemplate.key == key)
+            )
+            row = result.scalar_one_or_none()
+            if row:
+                return row
+    except Exception as e:
+        print(f"Could not load prompt '{key}' from DB: {e}")
+
+    return fallback
+
 
 # ---- Provider implementations -----------------------------------------------
 
@@ -84,7 +111,11 @@ async def _claude_chat(system: str, user: str, model: str = "claude-sonnet-4-202
 
 
 class AIEngine:
-    """Unified AI interface — provider selectable per call."""
+    """Unified AI interface — provider selectable per call.
+
+    Prompts are loaded from the `prompt_templates` database table each time
+    they are needed, so changes in the Settings page take effect immediately.
+    """
 
     async def _chat(self, system: str, user: str, provider: str = "openai") -> str:
         if provider == "claude":
@@ -102,8 +133,14 @@ class AIEngine:
         campaign_context: Optional[dict] = None,
         provider: str = "openai",
     ) -> str:
+        """Generate a personalised outreach email for a lead."""
         campaign_context = campaign_context or {}
-        user_prompt = PITCH_USER_TEMPLATE.format(
+
+        # Load configurable prompts from DB
+        system_prompt = await _load_prompt("pitch_system", _FALLBACK_PITCH_SYSTEM)
+        user_template = await _load_prompt("pitch_user", _FALLBACK_PITCH_USER)
+
+        user_prompt = user_template.format(
             name=lead_context.get("name", "there"),
             company=lead_context.get("company", "your company"),
             role=lead_context.get("role", ""),
@@ -113,17 +150,20 @@ class AIEngine:
             target_role=campaign_context.get("target_role", ""),
             pitch_template=campaign_context.get("pitch_template", ""),
         )
-        return await self._chat(PITCH_SYSTEM_PROMPT, user_prompt, provider)
+        return await self._chat(system_prompt, user_prompt, provider)
 
     async def classify_reply(
         self,
         reply_text: str,
         provider: str = "openai",
     ) -> ReplyClassifyResponse:
+        """Classify an email reply into interested/maybe/no/question."""
         import json
 
+        system_prompt = await _load_prompt("classify_system", _FALLBACK_CLASSIFY_SYSTEM)
+
         raw = await self._chat(
-            CLASSIFY_SYSTEM_PROMPT,
+            system_prompt,
             f"Classify this reply:\n\n{reply_text}",
             provider,
         )

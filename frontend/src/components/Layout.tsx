@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   Users,
   Megaphone,
+  Settings2,
   LogOut,
   Zap,
 } from 'lucide-react';
@@ -12,6 +13,7 @@ const navItems = [
   { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { path: '/leads', label: 'Leads', icon: Users },
   { path: '/campaigns', label: 'Campaigns', icon: Megaphone },
+  { path: '/settings', label: 'Settings', icon: Settings2 },
 ];
 
 export default function Layout({ children }: { children: React.ReactNode }) {

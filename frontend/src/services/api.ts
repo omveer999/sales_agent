@@ -107,3 +107,11 @@ export const dashboardAPI = {
   leadsByStatus: () => api.get('/outreach/dashboard/leads-by-status'),
   campaignPerformance: () => api.get('/outreach/dashboard/campaign-performance'),
 };
+
+// ====== Settings / Prompts ======
+export const settingsAPI = {
+  listPrompts: () => api.get('/settings/prompts'),
+  getPrompt: (key: string) => api.get(`/settings/prompts/${key}`),
+  updatePrompt: (key: string, content: string) => api.put(`/settings/prompts/${key}`, { content }),
+  resetPrompt: (key: string) => api.post(`/settings/prompts/${key}/reset`),
+};

@@ -1,12 +1,16 @@
-"""Web search scraper — finds potential leads via DuckDuckGo or SerpAPI.
+"""Web search scraper — finds potential leads via SerpAPI or Google Custom Search.
 
-Google's main search page requires JavaScript rendering, so we use:
-  1. SerpAPI (if SERPAPI_API_KEY is configured) — best quality Google results
-  2. DuckDuckGo HTML search (no API key needed) — free fallback
-  3. Smart mock generation — generates realistic leads when search engines are unavailable
+Direct scraping of Google/DuckDuckGo/Bing is blocked by rate-limiting and
+CAPTCHA. For real results you MUST configure one of these API keys:
+
+  1. SERPAPI_API_KEY   — https://serpapi.com  (free tier: 100 searches/month)
+  2. GOOGLE_CSE_KEY + GOOGLE_CSE_ID  — Google Custom Search JSON API (free: 100/day)
+
+When NO API key is configured, the scraper generates realistic placeholder
+leads so the rest of the pipeline can be tested.  Placeholder leads have
+source="generated" and do NOT contain fake LinkedIn/website links.
 """
 
-import asyncio
 import re
 import random
 import hashlib
@@ -14,29 +18,18 @@ from typing import Optional
 from urllib.parse import unquote, urlparse, parse_qs
 
 import httpx
-from bs4 import BeautifulSoup
 
 from app.services.scraper.base import BaseScraper, LeadQuery, LeadResult
 
 
 class GoogleScraper(BaseScraper):
-    """Finds B2B leads using web search.
+    """Finds B2B leads using web search APIs.
 
     Strategy (tried in order):
       1. SerpAPI (if SERPAPI_API_KEY is set) — best quality
-      2. DuckDuckGo HTML (free, no key) — with retry on rate-limit
-      3. Smart generated leads — deterministic, realistic fallback based on query
+      2. Google Custom Search (if GOOGLE_CSE_KEY + GOOGLE_CSE_ID set)
+      3. Placeholder leads — clearly marked, no fake links
     """
-
-    HEADERS = {
-        "User-Agent": (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/124.0.0.0 Safari/537.36"
-        ),
-        "Accept-Language": "en-US,en;q=0.9",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    }
 
     # --------------- query builder ---------------
 
@@ -49,99 +42,33 @@ class GoogleScraper(BaseScraper):
             parts.append(f'"{query.industry}"')
         if query.location:
             parts.append(query.location)
-        parts.append("linkedin.com/in")
+        parts.append("site:linkedin.com/in")
         return " ".join(parts)
 
     # --------------- main entry ---------------
 
     async def search(self, query: LeadQuery) -> list[LeadResult]:
         # 1. Try SerpAPI first if configured
-        serpapi_key = self._get_serpapi_key()
+        serpapi_key = self._get_setting("SERPAPI_API_KEY")
         if serpapi_key:
             results = await self._search_serpapi(query, serpapi_key)
             if results:
                 return results
 
-        # 2. Try DuckDuckGo HTML (with retry)
-        results = await self._search_duckduckgo(query)
-        if results:
-            return results
-
-        # 3. Fallback: generate realistic leads based on query criteria
-        print("Search engines rate-limited. Using smart lead generation fallback.")
-        return self._generate_leads(query)
-
-    # --------------- DuckDuckGo ---------------
-
-    async def _search_duckduckgo(self, query: LeadQuery) -> list[LeadResult]:
-        """Search DuckDuckGo HTML version (no JS required)."""
-        search_query = self._build_query(query)
-        results: list[LeadResult] = []
-
-        max_retries = 2
-        for attempt in range(max_retries):
-            try:
-                async with httpx.AsyncClient(
-                    headers=self.HEADERS, timeout=15.0, follow_redirects=True
-                ) as client:
-                    response = await client.get(
-                        "https://html.duckduckgo.com/html/",
-                        params={"q": search_query},
-                    )
-
-                # 202 = rate limited, retry after delay
-                if response.status_code == 202:
-                    if attempt < max_retries - 1:
-                        await asyncio.sleep(2 + attempt * 3)
-                        continue
-                    return []
-
-                response.raise_for_status()
-
-                soup = BeautifulSoup(response.text, "lxml")
-
-                for r in soup.select("div.result"):
-                    if len(results) >= query.max_results:
-                        break
-
-                    # Skip sponsored / ad results
-                    classes = " ".join(r.get("class", []))
-                    if "result--ad" in classes:
-                        continue
-
-                    title_el = r.select_one("a.result__a")
-                    snippet_el = r.select_one("a.result__snippet")
-
-                    if not title_el:
-                        continue
-
-                    title = title_el.get_text(strip=True)
-                    raw_href = title_el.get("href", "")
-                    link = self._extract_ddg_url(raw_href)
-                    snippet = snippet_el.get_text(strip=True) if snippet_el else ""
-
-                    lead = self._extract_lead(title, snippet, link, query)
-                    if lead:
-                        results.append(lead)
-
+        # 2. Try Google Custom Search
+        cse_key = self._get_setting("GOOGLE_CSE_KEY")
+        cse_id = self._get_setting("GOOGLE_CSE_ID")
+        if cse_key and cse_id:
+            results = await self._search_google_cse(query, cse_key, cse_id)
+            if results:
                 return results
 
-            except Exception as e:
-                print(f"DuckDuckGo scraper error (attempt {attempt + 1}): {e}")
-                if attempt < max_retries - 1:
-                    await asyncio.sleep(2)
-
-        return results
-
-    @staticmethod
-    def _extract_ddg_url(raw_href: str) -> str:
-        """DuckDuckGo wraps links in a redirect. Extract the real URL."""
-        if "uddg=" in raw_href:
-            parsed = parse_qs(urlparse(raw_href).query)
-            urls = parsed.get("uddg", [])
-            if urls:
-                return unquote(urls[0])
-        return raw_href
+        # 3. Fallback: generated placeholder leads (clearly marked, no fake links)
+        print(
+            "⚠️  No search API keys configured.  Generating placeholder leads.\n"
+            "   For REAL leads, set SERPAPI_API_KEY or GOOGLE_CSE_KEY + GOOGLE_CSE_ID in .env"
+        )
+        return self._generate_placeholder_leads(query)
 
     # --------------- SerpAPI ---------------
 
@@ -183,13 +110,55 @@ class GoogleScraper(BaseScraper):
 
         return results
 
+    # --------------- Google Custom Search ---------------
+
+    async def _search_google_cse(
+        self, query: LeadQuery, api_key: str, cse_id: str
+    ) -> list[LeadResult]:
+        """Use Google Custom Search JSON API."""
+        search_query = self._build_query(query)
+        results: list[LeadResult] = []
+
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                response = await client.get(
+                    "https://www.googleapis.com/customsearch/v1",
+                    params={
+                        "q": search_query,
+                        "key": api_key,
+                        "cx": cse_id,
+                        "num": min(query.max_results, 10),
+                    },
+                )
+                response.raise_for_status()
+                data = response.json()
+
+            for item in data.get("items", []):
+                if len(results) >= query.max_results:
+                    break
+
+                title = item.get("title", "")
+                snippet = item.get("snippet", "")
+                link = item.get("link", "")
+
+                lead = self._extract_lead(title, snippet, link, query)
+                if lead:
+                    results.append(lead)
+
+        except Exception as e:
+            print(f"Google CSE error: {e}")
+
+        return results
+
+    # --------------- settings helper ---------------
+
     @staticmethod
-    def _get_serpapi_key() -> Optional[str]:
-        """Check if SERPAPI_API_KEY is configured."""
+    def _get_setting(key: str) -> Optional[str]:
+        """Check if a setting is configured and non-empty."""
         try:
             from app.config import settings
-            key = getattr(settings, "SERPAPI_API_KEY", None)
-            return key if key else None
+            val = getattr(settings, key, None)
+            return val if val else None
         except Exception:
             return None
 
@@ -202,7 +171,7 @@ class GoogleScraper(BaseScraper):
         link: str,
         query: LeadQuery,
     ) -> Optional[LeadResult]:
-        """Extract lead info from a search result (works for both DDG & SerpAPI)."""
+        """Extract lead info from a search result (works for both SerpAPI & Google CSE)."""
         # Clean up title: "John Doe - CTO - Company | LinkedIn"
         clean_title = re.sub(
             r"\s*[|\-–]\s*LinkedIn\s*$", "", title, flags=re.I
@@ -283,20 +252,23 @@ class GoogleScraper(BaseScraper):
             linkedin_url=linkedin_url,
             website=website,
             metadata={
+                "source": "search_api",
                 "source_title": title,
                 "snippet": snippet[:200] if snippet else "",
             },
         )
 
-    # --------------- smart fallback ---------------
+    # --------------- placeholder generator ---------------
 
-    def _generate_leads(self, query: LeadQuery) -> list[LeadResult]:
-        """Generate realistic leads based on query criteria.
+    def _generate_placeholder_leads(self, query: LeadQuery) -> list[LeadResult]:
+        """Generate placeholder leads for testing when no search API is configured.
 
-        Uses a deterministic seed so same query → same leads.
-        This is the fallback when search engines are rate-limited.
+        These leads:
+          - Have realistic names, companies, and roles
+          - Do NOT have LinkedIn URLs or website links (since they're not real)
+          - Are clearly marked as source="generated" with a note in metadata
+          - Use deterministic seed so same query → same leads
         """
-        # Seed data pools
         first_names = [
             "Aarav", "Priya", "Rahul", "Sneha", "Vikram",
             "Ananya", "Arjun", "Deepa", "Karthik", "Meera",
@@ -335,8 +307,6 @@ class GoogleScraper(BaseScraper):
                 "AgileStack", "FutureForge", "CoreLogic", "BrightPath",
             ],
         }
-        suffixes = [".io", ".com", ".ai", ".co", ".dev", ".tech", ".in"]
-        domains_tld = [".com", ".io", ".co", ".ai", ".in"]
 
         # Deterministic seed from query params
         seed_str = f"{query.industry}-{query.location}-{query.role}-{query.company_size}"
@@ -364,24 +334,20 @@ class GoogleScraper(BaseScraper):
             used_names.add(full_name)
 
             company = rng.choice(companies)
-            suffix = rng.choice(suffixes)
-            domain = company.lower().replace(" ", "") + suffix
-            email = f"{fname.lower()}.{lname.lower()}@{domain}"
-            linkedin_slug = f"{fname.lower()}-{lname.lower()}-{rng.randint(100, 999)}"
 
             results.append(
                 LeadResult(
                     name=full_name,
-                    email=email,
+                    email=None,          # No fake email
                     company=company,
                     role=role,
                     location=location,
-                    linkedin_url=f"https://linkedin.com/in/{linkedin_slug}",
-                    website=f"https://{domain}",
+                    linkedin_url=None,   # No fake LinkedIn URL
+                    website=None,        # No fake website
                     metadata={
                         "source": "generated",
-                        "note": "Generated lead — search engine was rate-limited. "
-                        "Data is realistic but synthetic. Set SERPAPI_API_KEY for real results.",
+                        "note": "Placeholder lead — no search API key configured. "
+                        "Set SERPAPI_API_KEY or GOOGLE_CSE_KEY + GOOGLE_CSE_ID in .env for real leads.",
                     },
                 )
             )

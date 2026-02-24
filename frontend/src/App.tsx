@@ -8,6 +8,7 @@ import Register from './pages/Register';
 import Dashboard from './pages/Dashboard';
 import Leads from './pages/Leads';
 import Campaigns from './pages/Campaigns';
+import Settings from './pages/Settings';
 
 function App() {
   const { isAuthenticated, fetchUser } = useAuthStore();
@@ -47,6 +48,14 @@ function App() {
           element={
             <ProtectedRoute>
               <Layout><Campaigns /></Layout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/settings"
+          element={
+            <ProtectedRoute>
+              <Layout><Settings /></Layout>
             </ProtectedRoute>
           }
         />
